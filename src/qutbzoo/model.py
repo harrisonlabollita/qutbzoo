@@ -1,0 +1,177 @@
+"""The lattice model: real-space hoppings plus the basis layout that
+explains them.
+
+Bloch convention, used everywhere in this package::
+
+    H(k) = sum_R  t(R) exp(2*pi*i * k . R)
+
+with ``R`` an integer lattice translation and ``k`` in reduced (reciprocal
+lattice) coordinates. This is the same convention as TRIQS ``TBLattice`` /
+``TbHk``, so emitting to those is a relabelling with no gauge factor -- the
+orbital positions do not enter the phase.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .layout import BasisLayout
+
+Displacement = tuple[int, int, int]
+
+
+@dataclass
+class LatticeModel:
+    """A tight-binding model: lattice, sites, hoppings, basis layout.
+
+    Parameters
+    ----------
+    units
+        ``(3, 3)`` array whose *rows* are the lattice vectors. Directions
+        beyond ``dimension`` are conventionally the cartesian unit vectors
+        and are never used in a Bloch phase.
+    site_positions
+        ``(n_sites, 3)`` cartesian positions within the unit cell. Carried
+        for geometry-aware work (neighbour rules, spiral phases, plotting);
+        deliberately absent from :meth:`hk`.
+    hoppings
+        ``{(n1, n2, n3): matrix}`` with each matrix ``(dim, dim)`` in the
+        layout's basis. Must satisfy ``t(-R) == t(R)^dagger``.
+    layout
+        The :class:`~qutbzoo.layout.BasisLayout` these matrices are written in.
+    dimension
+        Number of periodic directions (1, 2 or 3).
+    """
+
+    units: np.ndarray
+    site_positions: np.ndarray
+    hoppings: dict[Displacement, np.ndarray]
+    layout: BasisLayout
+    dimension: int
+    name: str = field(default="", compare=False)
+
+    def __post_init__(self):
+        self.units = np.asarray(self.units, dtype=float).reshape(3, 3)
+        self.site_positions = np.asarray(self.site_positions, dtype=float).reshape(-1, 3)
+        if self.site_positions.shape[0] != self.layout.n_sites:
+            raise ValueError(
+                f"{self.site_positions.shape[0]} site positions but the layout "
+                f"has {self.layout.n_sites} sites"
+            )
+        if self.dimension not in (1, 2, 3):
+            raise ValueError("dimension must be 1, 2 or 3")
+        self.hoppings = {
+            tuple(int(n) for n in R): np.asarray(m, dtype=complex)
+            for R, m in self.hoppings.items()
+        }
+        d = self.layout.dim
+        for R, m in self.hoppings.items():
+            if len(R) != 3:
+                raise ValueError(f"displacement {R} must have three components")
+            if m.shape != (d, d):
+                raise ValueError(
+                    f"hopping matrix at {R} has shape {m.shape}, expected {(d, d)}"
+                )
+            if any(R[i] != 0 for i in range(self.dimension, 3)):
+                raise ValueError(
+                    f"displacement {R} is nonzero along a non-periodic direction "
+                    f"(dimension={self.dimension})"
+                )
+        self.check_hermiticity()
+
+    # -- validation -----------------------------------------------------
+
+    def check_hermiticity(self, atol: float = 1e-12) -> None:
+        """Verify ``t(-R) == t(R)^dagger``, which makes ``H(k)`` Hermitian.
+
+        Checked at construction: a violated pair produces an H(k) that is
+        silently non-Hermitian, and every downstream consumer -- eigenvalues,
+        Green's functions, a solver -- would accept it without complaint.
+        """
+        for R, m in self.hoppings.items():
+            minus = tuple(-n for n in R)
+            partner = self.hoppings.get(minus)
+            if partner is None:
+                if np.max(np.abs(m)) > atol:
+                    raise ValueError(
+                        f"hopping at {R} has no counterpart at {minus}; "
+                        "H(k) would not be Hermitian"
+                    )
+                continue
+            if not np.allclose(partner, m.conj().T, atol=atol):
+                raise ValueError(
+                    f"hoppings at {R} and {minus} are not Hermitian conjugates "
+                    f"(max deviation {np.max(np.abs(partner - m.conj().T)):.3e})"
+                )
+
+    # -- Bloch ----------------------------------------------------------
+
+    def hk(self, k) -> np.ndarray:
+        """Bloch Hamiltonian at reduced momentum ``k``.
+
+        ``k`` may have ``dimension`` or 3 components; missing ones are zero.
+        """
+        k = np.asarray(k, dtype=float).ravel()
+        if k.size < 3:
+            k = np.concatenate([k, np.zeros(3 - k.size)])
+        out = np.zeros((self.layout.dim, self.layout.dim), dtype=complex)
+        for R, m in self.hoppings.items():
+            out += m * np.exp(2j * np.pi * np.dot(k, R))
+        return out
+
+    def hk_many(self, kpts) -> np.ndarray:
+        """``H(k)`` for an array of k-points, shape ``(nk, dim, dim)``."""
+        kpts = np.atleast_2d(np.asarray(kpts, dtype=float))
+        if kpts.shape[1] < 3:
+            pad = np.zeros((kpts.shape[0], 3 - kpts.shape[1]))
+            kpts = np.hstack([kpts, pad])
+        Rs = np.array(list(self.hoppings.keys()), dtype=float)
+        ms = np.array(list(self.hoppings.values()), dtype=complex)
+        phases = np.exp(2j * np.pi * kpts @ Rs.T)      # (nk, nR)
+        return np.einsum("kr,rij->kij", phases, ms)
+
+    def bands(self, kpts) -> np.ndarray:
+        """Eigenvalues along a list of k-points, shape ``(nk, dim)``."""
+        return np.linalg.eigvalsh(self.hk_many(kpts))
+
+    # -- construction helpers -------------------------------------------
+
+    def add_hopping(self, R: Displacement, matrix) -> "LatticeModel":
+        """Add ``matrix`` to the hopping at ``R`` *and* its conjugate at -R.
+
+        Returns a new model; the receiver is not modified.
+        """
+        R = tuple(int(n) for n in R)
+        matrix = np.asarray(matrix, dtype=complex)
+        new = {k: v.copy() for k, v in self.hoppings.items()}
+        minus = tuple(-n for n in R)
+        new[R] = new.get(R, np.zeros_like(matrix)) + matrix
+        if minus != R:
+            new[minus] = new.get(minus, np.zeros_like(matrix)) + matrix.conj().T
+        elif not np.allclose(matrix, matrix.conj().T):
+            raise ValueError("an on-site (R=0) term must be Hermitian")
+        return self._replace(hoppings=new)
+
+    def add_onsite(self, matrix) -> "LatticeModel":
+        return self.add_hopping((0, 0, 0), matrix)
+
+    def _replace(self, **kw) -> "LatticeModel":
+        base = dict(
+            units=self.units,
+            site_positions=self.site_positions,
+            hoppings={k: v.copy() for k, v in self.hoppings.items()},
+            layout=self.layout,
+            dimension=self.dimension,
+            name=self.name,
+        )
+        base.update(kw)
+        return LatticeModel(**base)
+
+    def __repr__(self) -> str:
+        label = f"{self.name} " if self.name else ""
+        return (
+            f"<LatticeModel {label}dim={self.dimension} "
+            f"n_R={len(self.hoppings)} {self.layout!r}>"
+        )
