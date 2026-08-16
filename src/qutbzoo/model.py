@@ -157,6 +157,39 @@ class LatticeModel:
     def add_onsite(self, matrix) -> "LatticeModel":
         return self.add_hopping((0, 0, 0), matrix)
 
+    # -- transforms -----------------------------------------------------
+
+    def supercell(self, *spec) -> "LatticeModel":
+        """Re-express the model on a supercell.
+
+        ``m.supercell(2, 2)`` for a diagonal cell, or
+        ``m.supercell([[2, 1], [-1, 1]])`` for a general (possibly
+        non-orthogonal) one -- the rows are the supercell vectors in units
+        of the primitive lattice vectors, and ``|det|`` is the number of
+        primitive cells absorbed.
+        """
+        from .supercell import build_supercell
+
+        return build_supercell(self, spec)
+
+    def to_spinful(self) -> "LatticeModel":
+        """Add an explicit, initially degenerate spin index."""
+        from .spin import build_spinful
+
+        return build_spinful(self)
+
+    def add_zeeman(self, field) -> "LatticeModel":
+        """Add a uniform ``b . sigma`` term. See :func:`qutbzoo.spin.add_zeeman`."""
+        from .spin import add_zeeman
+
+        return add_zeeman(self, field)
+
+    def nambu(self, singlet=None, triplet=None, d_vector=(0.0, 0.0, 1.0)) -> "LatticeModel":
+        """Nambu-double the model. See :func:`qutbzoo.pairing.build_nambu`."""
+        from .pairing import build_nambu
+
+        return build_nambu(self, singlet=singlet, triplet=triplet, d_vector=d_vector)
+
     def _replace(self, **kw) -> "LatticeModel":
         base = dict(
             units=self.units,
