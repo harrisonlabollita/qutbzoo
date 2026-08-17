@@ -61,18 +61,30 @@ def build(t=1.0, tp=0.0, probe_delta=0.1):
 
 
 def seed_sigma(mesh, bs, model, delta, U):
-    """Seed the d-wave channel: anomalous amplitude in the 2x2 blocks only."""
+    """Seed the d-wave channel, with a particle-hole-correct Hartree shift.
+
+    The Hartree term is ``+U/2`` on particle states and ``-U/2`` on holes --
+    it obeys the same particle-hole relation as the rest of the self-energy.
+    Adding ``+U/2`` to every diagonal entry instead displaces the whole hole
+    sector by ``U``, which destroys the Nambu structure on the first
+    iteration and suppresses the pairing it was supposed to seed.
+    """
     Sigma = BlockGf(mesh=mesh, gf_struct=bs.gf_struct)
     Sigma.zero()
+    n_so = model.layout.dim // 2
     for name, size in bs.gf_struct:
         g = Sigma[name]
-        g.data[:] += 0.5 * U * np.eye(size)          # Hartree starting point
+        block = bs.block(name)
+        for i, matrix_index in enumerate(block):
+            g.data[:, i, i] += (0.5 * U) if matrix_index < n_so else (-0.5 * U)
         if size == 2:
             # particle-hole off-diagonal within a cluster momentum: this is
-            # the anomalous channel, and only the nodal-line momenta have one
+            # the anomalous channel, and only the nodal-line momenta have one.
+            # 2*delta matches the reference, whose site-basis Delta maps to
+            # twice that amplitude in the cluster basis.
             sign = +1.0 if name == "K(0,pi)" else -1.0
-            g.data[:, 0, 1] += sign * delta
-            g.data[:, 1, 0] += sign * delta
+            g.data[:, 0, 1] += sign * 2.0 * delta
+            g.data[:, 1, 0] += sign * 2.0 * delta
     return Sigma
 
 
@@ -103,6 +115,10 @@ def main():
     p.add_argument("--beta", type=float, default=5.0)
     p.add_argument("--delta", type=float, default=0.01, help="anomalous seed")
     p.add_argument("--out", default="plaquette_dwave.h5", help="output archive")
+    p.add_argument("--mix", type=float, default=0.5,
+                   help="linear mixing of Sigma. A weak pairing instability "
+                        "at low temperature oscillates rather than settling "
+                        "without it.")
     p.add_argument("--project", action="store_true",
                    help="project Sigma onto the d-wave channel each iteration. "
                         "Stabilises the loop, but enforces the relative signs "
@@ -133,12 +149,13 @@ def main():
     mpi.report(f"cluster blocking     : {bs.gf_struct}")
     mpi.report(f"writing to           : {args.out}")
     mpi.report(f"d-wave projection    : {'on' if args.project else 'off'}")
+    mpi.report(f"Sigma mixing         : {args.mix}")
 
     h_int = reduced_nambu_hubbard(args.U, model.layout, bs)
     mpi.report(f"h_int has {len(list(h_int))} terms in the cluster basis")
 
     save_metadata(args.out, U=args.U, beta=args.beta, nk=nk, n_iw=n_iw,
-                  projected=bool(args.project),
+                  projected=bool(args.project), mix=args.mix,
                   seed_delta=args.delta, gf_struct=bs.gf_struct,
                   block_names=list(bs.names))
 
@@ -156,9 +173,10 @@ def main():
         # always: hermiticity and the Nambu particle-hole relation. These are
         # exact properties of a self-energy, so enforcing them only removes
         # QMC noise -- which would otherwise accumulate through the loop.
-        Sigma << symmetrize(S.Sigma_iw, bs)
+        new = symmetrize(S.Sigma_iw, bs)
         if args.project:
-            Sigma << project_channel(Sigma, bs, D_WAVE)
+            new = project_channel(new, bs, D_WAVE)
+        Sigma << args.mix * new + (1.0 - args.mix) * Sigma
         anomalous, d_x, d_y = anomalous_amplitude(model, G, bs)
         mpi.report(f"  iter {it + 1}: mu = {mu:+.4f}  n = {n:.4f}  "
                    f"|d| = {anomalous:.5f}  (x-bond {d_x:+.5f}, y-bond {d_y:+.5f})")
