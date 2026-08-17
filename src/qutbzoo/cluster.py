@@ -125,6 +125,7 @@ def cluster_block_structure(model, supercell_matrix, n_primitive_sites: int = 1,
     """Block structure in the cluster-momentum basis. See the module docstring."""
     layout = model.layout
     Q, Ks = cluster_transform(model, supercell_matrix, n_primitive_sites)
+    M = normalize_supercell_matrix((np.asarray(supercell_matrix),), model.dimension)
 
     # Only the R=0 (intra-cluster) part: that is the impurity Hamiltonian,
     # which is what the blocking applies to. Finite-R hoppings are the
@@ -154,4 +155,11 @@ def cluster_block_structure(model, supercell_matrix, n_primitive_sites: int = 1,
         names.append(base)
     if len(set(names)) != len(names):
         names = [f"{nm}_{i}" for i, nm in enumerate(names)]
-    return BlockStructure(layout, blocks, names=names, transform=Q)
+    bs = BlockStructure(layout, blocks, names=names, transform=Q)
+    bs.primitive_units = np.linalg.inv(M) @ model.units
+    n_per_K = n_primitive_sites
+    for name, block in zip(bs.names, bs.blocks):
+        ks = {(i % n_so) // n_per_K for i in block}
+        if len(ks) == 1:
+            bs.cluster_momenta[name] = np.asarray(Ks[sorted(ks)[0]])
+    return bs

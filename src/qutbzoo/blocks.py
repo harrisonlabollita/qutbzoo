@@ -48,6 +48,14 @@ class BlockStructure:
         # optional unitary taking the model basis to the block basis; blocks
         # index the *transformed* basis, so to_blocks conjugates first
         self.transform = None if transform is None else np.asarray(transform, dtype=complex)
+        # {block name: cluster momentum}, set by cluster_block_structure; a
+        # channel projection reads form factors off these
+        self.cluster_momenta: dict = {}
+        # the *primitive* lattice vectors. Cluster momenta are conjugate to
+        # primitive cell indices, so a form factor evaluated with the
+        # supercell's units is wrong -- and wrong in a way that happens to
+        # preserve the d-wave pattern, so it hides.
+        self.primitive_units = None
         self.blocks = [tuple(sorted(int(i) for i in b)) for b in blocks]
         flat = [i for b in self.blocks for i in b]
         if sorted(flat) != list(range(layout.dim)):

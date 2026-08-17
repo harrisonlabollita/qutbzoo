@@ -39,11 +39,13 @@ from triqs.utility import mpi
 from qutbzoo import square
 from qutbzoo.cluster import cluster_block_structure
 from qutbzoo.interaction import reduced_nambu_hubbard
+from qutbzoo.symmetry import project_channel, symmetrize
 
 SUPER = [[2, 0], [0, 2]]
+D_WAVE = {(1, 0, 0): +1.0, (0, 1, 0): -1.0}
 
 
-def build(t=1.0, tp=-0.3, probe_delta=0.1):
+def build(t=1.0, tp=0.0, probe_delta=0.1):
     """Returns (model without pairing, cluster block structure)."""
     base = square(t=t, tp=tp).supercell(2, 2).to_spinful()
     dwave = base.bond_pairing({(1, 0, 0): +probe_delta, (0, 1, 0): -probe_delta})
@@ -74,13 +76,24 @@ def seed_sigma(mesh, bs, model, delta, U):
     return Sigma
 
 
-def anomalous_amplitude(G, bs):
-    """|G_eh| summed over the blocks that carry the anomalous channel."""
-    total = 0.0
-    for name, size in bs.gf_struct:
-        if size == 2:
-            total += float(np.abs(G[name].density()[0, 1]))
-    return total
+def anomalous_amplitude(model, G, bs):
+    """The d-wave amplitude, read on the bonds it lives on.
+
+    ``anomalous`` returns <c c> in the *site* basis -- un-rotated out of the
+    cluster-momentum basis the solver works in -- so this is the pairing on
+    nearest-neighbour bonds, with the x/y sign structure that makes it
+    d-wave rather than an amplitude summed over opaque block indices.
+    """
+    F = model.anomalous(G, block_structure=bs)
+    pos = model.site_positions
+    x_bonds, y_bonds = [], []
+    for a in range(F.shape[0]):
+        for b in range(F.shape[1]):
+            sep = pos[b] - pos[a]
+            if np.isclose(np.linalg.norm(sep), 1.0):
+                (x_bonds if abs(sep[0]) > 0.5 else y_bonds).append(F[a, b].real)
+    x, y = float(np.mean(x_bonds)), float(np.mean(y_bonds))
+    return 0.5 * (abs(x) + abs(y)), x, y
 
 
 def main():
@@ -88,8 +101,14 @@ def main():
     p.add_argument("--quick", action="store_true")
     p.add_argument("--U", type=float, default=5.6)
     p.add_argument("--beta", type=float, default=5.0)
-    p.add_argument("--delta", type=float, default=0.05, help="anomalous seed")
+    p.add_argument("--delta", type=float, default=0.01, help="anomalous seed")
     p.add_argument("--out", default="plaquette_dwave.h5", help="output archive")
+    p.add_argument("--project", action="store_true",
+                   help="project Sigma onto the d-wave channel each iteration. "
+                        "Stabilises the loop, but enforces the relative signs "
+                        "rather than letting them emerge -- leave it off for "
+                        "the honest run, switch it on to match a reference "
+                        "calculation that did the same.")
     args = p.parse_args()
 
     if args.quick:
@@ -107,17 +126,19 @@ def main():
     mesh = MeshImFreq(beta=args.beta, statistic="Fermion", n_iw=n_iw)
     model, bs, probe = build()
 
-    mpi.report(f"square lattice, t=1, t'=-0.3, U={args.U}, beta={args.beta}")
+    mpi.report(f"square lattice, t=1, t'=0, U={args.U}, beta={args.beta}")
     mpi.report(f"basis                : {model.layout.dim} "
                f"(4 sites x reduced Nambu), reduced={model.layout.nambu_is_reduced}")
     mpi.report(f"plain blocking       : {model.block_structure().gf_struct}")
     mpi.report(f"cluster blocking     : {bs.gf_struct}")
     mpi.report(f"writing to           : {args.out}")
+    mpi.report(f"d-wave projection    : {'on' if args.project else 'off'}")
 
     h_int = reduced_nambu_hubbard(args.U, model.layout, bs)
     mpi.report(f"h_int has {len(list(h_int))} terms in the cluster basis")
 
     save_metadata(args.out, U=args.U, beta=args.beta, nk=nk, n_iw=n_iw,
+                  projected=bool(args.project),
                   seed_delta=args.delta, gf_struct=bs.gf_struct,
                   block_names=list(bs.names))
 
@@ -131,21 +152,26 @@ def main():
         G = model.gloc(mesh, sigma=Sigma, mu=mu, nk=nk, block_structure=bs)
         S.G0_iw << inverse(inverse(G) + Sigma)
         S.solve(h_int=h_int, **solver_params)
-        Sigma << S.Sigma_iw
-        anomalous = anomalous_amplitude(G, bs)
+
+        # always: hermiticity and the Nambu particle-hole relation. These are
+        # exact properties of a self-energy, so enforcing them only removes
+        # QMC noise -- which would otherwise accumulate through the loop.
+        Sigma << symmetrize(S.Sigma_iw, bs)
+        if args.project:
+            Sigma << project_channel(Sigma, bs, D_WAVE)
+        anomalous, d_x, d_y = anomalous_amplitude(model, G, bs)
         mpi.report(f"  iter {it + 1}: mu = {mu:+.4f}  n = {n:.4f}  "
-                   f"anomalous = {anomalous:.5f}")
+                   f"|d| = {anomalous:.5f}  (x-bond {d_x:+.5f}, y-bond {d_y:+.5f})")
         save(args.out, f"iter_{it}", G_loc=G, Sigma=Sigma, G0=S.G0_iw,
              G_imp=S.G_iw, mu=mu, density=n, anomalous=anomalous,
              iteration=it)
 
-    mpi.report("\nfinal anomalous amplitude per nodal-line cluster momentum:")
-    per_block = {}
-    for name, size in bs.gf_struct:
-        if size == 2:
-            per_block[name] = float(abs(G[name].density()[0, 1]))
-            mpi.report(f"  {name}: {per_block[name]:.6f}")
-    save_metadata(args.out, n_iterations=n_loops, final_anomalous=per_block)
+    amp, d_x, d_y = anomalous_amplitude(model, G, bs)
+    mpi.report(f"\nfinal pairing on the bonds: x = {d_x:+.6f}, y = {d_y:+.6f}")
+    mpi.report("  opposite signs of equal magnitude is d_{x2-y2}; equal signs "
+               "would be extended s")
+    save_metadata(args.out, n_iterations=n_loops, final_amplitude=amp,
+                  final_x_bond=d_x, final_y_bond=d_y)
 
 
 if __name__ == "__main__":
