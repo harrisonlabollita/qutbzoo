@@ -48,6 +48,7 @@ def chain(t: float = 1.0) -> LatticeModel:
         layout=_spinless(1),
         dimension=1,
         name="chain",
+        high_symmetry={"G": (0.0, 0.0, 0.0), "X": (0.5, 0.0, 0.0)},
     )
 
 
@@ -68,6 +69,8 @@ def square(t: float = 1.0, tp: float = 0.0) -> LatticeModel:
         layout=_spinless(1),
         dimension=2,
         name="square",
+        high_symmetry={"G": (0.0, 0.0, 0.0), "X": (0.5, 0.0, 0.0),
+                       "M": (0.5, 0.5, 0.0)},
     )
 
 
@@ -95,6 +98,12 @@ def triangular(t: float = 1.0, tp: float | None = None) -> LatticeModel:
         layout=_spinless(1),
         dimension=2,
         name="triangular",
+        # K is at (1/3, -1/3) for *these* lattice vectors: that is where the
+        # band reaches its +3t maximum with zero gradient. (1/3, 1/3) is a
+        # generic point (eps = 0, |grad| = 15.4) and putting K there shows up
+        # as a spurious kink in any band path through it.
+        high_symmetry={"G": (0.0, 0.0, 0.0), "M": (0.5, 0.0, 0.0),
+                       "K": (1 / 3, -1 / 3, 0.0)},
     )
 
 
@@ -125,4 +134,8 @@ def honeycomb(t: float = 1.0) -> LatticeModel:
         ),
         dimension=2,
         name="honeycomb",
+        # K sits at (1/3, -1/3) for *these* lattice vectors, not the textbook
+        # (1/3, 1/3) -- see the Dirac-point test in tests/test_lattices.py
+        high_symmetry={"G": (0.0, 0.0, 0.0), "M": (0.5, 0.0, 0.0),
+                       "K": (1 / 3, -1 / 3, 0.0)},
     )

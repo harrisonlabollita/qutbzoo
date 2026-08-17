@@ -51,6 +51,11 @@ class LatticeModel:
     layout: BasisLayout
     dimension: int
     name: str = field(default="", compare=False)
+    # named high-symmetry points in reduced coordinates, for band paths.
+    # Dropped by supercell(), where the zone folds and the names stop
+    # meaning what they say; carried by spin/Nambu/spiral, which do not
+    # change the Brillouin zone.
+    high_symmetry: dict | None = field(default=None, compare=False)
 
     def __post_init__(self):
         self.units = np.asarray(self.units, dtype=float).reshape(3, 3)
@@ -226,6 +231,72 @@ class LatticeModel:
 
         return to_tb_lattice(self)
 
+    # -- measurement ----------------------------------------------------
+
+    def density_matrix(self, G, **kwargs):
+        """Dense density matrix in the model basis. See :mod:`qutbzoo.measure`."""
+        from .measure import density_matrix
+
+        return density_matrix(self, G, **kwargs)
+
+    def occupation(self, G, **kwargs):
+        """Electron occupation of the selected states, per unit cell."""
+        from .measure import occupation
+
+        return occupation(self, G, **kwargs)
+
+    def magnetization(self, G, **kwargs):
+        """``(<sigma_x>, <sigma_y>, <sigma_z>)`` of the selected states."""
+        from .measure import magnetization
+
+        return magnetization(self, G, **kwargs)
+
+    def anomalous(self, G, **kwargs):
+        """The particle-hole block of the density matrix, ``<c c>``."""
+        from .measure import anomalous
+
+        return anomalous(self, G, **kwargs)
+
+    def observable(self, name, **where):
+        """A one-body observable as a dense matrix. See :func:`qutbzoo.measure.operator`."""
+        from .measure import operator
+
+        return operator(self.layout, name, **where)
+
+    def expectation(self, G, A, **kwargs):
+        """``Tr[A rho]`` for a dense operator in the model basis."""
+        from .measure import expectation
+
+        return expectation(self, G, A, **kwargs)
+
+    # -- visualisation --------------------------------------------------
+
+    def plot_bands(self, **kwargs):
+        """Band structure along a high-symmetry path. See :mod:`qutbzoo.plot`."""
+        from .plot import plot_bands
+
+        return plot_bands(self, **kwargs)
+
+    def plot_fermi_surface(self, **kwargs):
+        from .plot import plot_fermi_surface
+
+        return plot_fermi_surface(self, **kwargs)
+
+    def plot_dos(self, **kwargs):
+        from .plot import plot_dos
+
+        return plot_dos(self, **kwargs)
+
+    def plot_lattice(self, **kwargs):
+        from .plot import plot_lattice
+
+        return plot_lattice(self, **kwargs)
+
+    def plot_pairing(self, **kwargs):
+        from .plot import plot_pairing
+
+        return plot_pairing(self, **kwargs)
+
     def to_ek(self, nk, **kwargs):
         """``H(k)`` on a ``MeshBrZone`` as a ``Gf``. See :mod:`qutbzoo.emit`."""
         from .emit import to_ek
@@ -271,6 +342,7 @@ class LatticeModel:
             layout=self.layout,
             dimension=self.dimension,
             name=self.name,
+            high_symmetry=self.high_symmetry,
         )
         base.update(kw)
         return LatticeModel(**base)
