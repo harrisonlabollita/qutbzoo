@@ -42,10 +42,13 @@ def spiral_model(t, tp, q):
     return m, bs
 
 
-def transverse_moment(G):
-    """|<sigma_x>| in the rotated frame -- the spiral's ordered moment."""
-    rho = G["ud"].density()
-    return float(2.0 * abs(rho[0, 1]))
+def transverse_moment(m, G, bs):
+    """|<sigma>| in the rotated frame -- the spiral's ordered moment.
+
+    Transverse by construction there, so the norm of the vector is the
+    ordered moment without having to know which component to read.
+    """
+    return float(np.linalg.norm(m.magnetization(G, block_structure=bs)))
 
 
 def converge(q, iq, *, t, tp, U, beta, n_target, nk, n_iw, n_loops, seed,
@@ -75,7 +78,7 @@ def converge(q, iq, *, t, tp, U, beta, n_target, nk, n_iw, n_loops, seed,
         S.G0_iw << inverse(inverse(G) + Sigma)
         S.solve(h_int=h_int, **solver_params)
         Sigma << S.Sigma_iw
-        moment = transverse_moment(G)
+        moment = transverse_moment(m, G, bs)
         mpi.report(f"    iter {it + 1}: mu = {mu:+.4f}  n = {n:.4f}  "
                    f"m_perp = {moment:.4f}")
         save(out, f"q{iq}_iter{it}", G_loc=G, Sigma=Sigma, G0=S.G0_iw,
@@ -84,7 +87,7 @@ def converge(q, iq, *, t, tp, U, beta, n_target, nk, n_iw, n_loops, seed,
 
     e_tot, e_kin, e_pot = m.total_energy(
         mesh, Sigma, mu=mu, nk=nk, block_structure=bs, G=G)
-    result = {"q": q, "mu": mu, "moment": transverse_moment(G),
+    result = {"q": q, "mu": mu, "moment": transverse_moment(m, G, bs),
               "energy": e_tot, "e_kin": e_kin, "e_pot": e_pot}
     save(out, f"q{iq}_final", q=np.asarray(q), mu=mu, moment=result["moment"],
          e_kin=e_kin, e_pot=e_pot, e_total=e_tot, G_loc=G, Sigma=Sigma)
@@ -101,16 +104,19 @@ def main():
     args = p.parse_args()
 
     if args.quick:
-        qs = [[0.0, 0.0, 0.0], [1 / 3, 1 / 3, 0.0]]
+        qs = [[0.0, 0.0, 0.0], [1 / 3, -1 / 3, 0.0]]
         settings = dict(nk=6, n_iw=64, n_loops=1)
         solver_params = dict(n_cycles=300, n_warmup_cycles=100, length_cycle=10)
     else:
-        qs = [[x, x, 0.0] for x in np.linspace(0.0, 0.5, 11)]
+        # along (x, -x, 0): this is the line through the zone corner
+        # K = (1/3, -1/3), the 120-degree ordering vector. The (x, x, 0) line
+        # does *not* contain K -- it passes through a generic point.
+        qs = [[x, -x, 0.0] for x in np.linspace(0.0, 0.5, 11)]
         settings = dict(nk=24, n_iw=512, n_loops=8)
         solver_params = dict(n_cycles=20000, n_warmup_cycles=5000, length_cycle=50)
 
     mpi.report(f"anisotropic triangular Hubbard: t=1, tp={args.tp}, U={args.U}, "
-               f"beta={args.beta}\nscanning the spiral wavevector q = (x, x, 0)"
+               f"beta={args.beta}\nscanning the spiral wavevector q = (x, -x, 0)"
                f"\nwriting to {args.out}\n")
     save_metadata(args.out, U=args.U, tp=args.tp, beta=args.beta,
                   q_scan=np.asarray(qs), **{k: v for k, v in settings.items()})

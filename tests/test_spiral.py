@@ -46,8 +46,12 @@ def test_one_site_spiral_is_a_spin_dependent_momentum_shift(model, q):
 @pytest.mark.parametrize(
     "lattice, q, M",
     [
-        (triangular(t=1.0), [1 / 3, 1 / 3, 0.0], [[2, 1], [-1, 1]]),   # 120 degrees
-        (triangular(t=1.0), [1 / 3, 1 / 3, 0.0], [[1, -1], [1, 2]]),   # other det-3 cell
+        # the genuine 120-degree state: q = K = (1/3,-1/3) with the det-3
+        # cell it is commensurate with
+        (triangular(t=1.0), [1 / 3, -1 / 3, 0.0], [[2, -1], [1, 1]]),
+        # a different commensurate 3-cell spiral (q is a generic point, not K)
+        (triangular(t=1.0), [1 / 3, 1 / 3, 0.0], [[2, 1], [-1, 1]]),
+        (triangular(t=1.0), [1 / 3, 1 / 3, 0.0], [[1, -1], [1, 2]]),
         (square(t=1.0), [0.5, 0.0, 0.0], [[2, 0], [0, 1]]),            # stripe
         (square(t=1.0), [0.5, 0.5, 0.0], [[2, 0], [0, 2]]),            # Neel
         (honeycomb(t=1.0), [0.5, 0.0, 0.0], [[2, 0], [0, 1]]),         # two sites/cell

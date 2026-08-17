@@ -138,10 +138,13 @@ def test_triangular_K_point_folds_to_gamma():
     commensurate: K must land on Gamma, so the supercell spectrum at Gamma
     contains the primitive spectrum at K."""
     m = triangular(t=1.0)
-    M = normalize_supercell_matrix(([[2, 1], [-1, 1]],), 2)
-    K = np.array([1 / 3, 1 / 3, 0.0])
+    # K = (1/3, -1/3) is the zone corner; [[2,-1],[1,1]] is the det-3 cell it
+    # is commensurate with. [[2,1],[-1,1]] is *not* -- it folds (1/3, 1/3),
+    # which is a generic point rather than K.
+    M = normalize_supercell_matrix(([[2, -1], [1, 1]],), 2)
+    K = np.array([1 / 3, -1 / 3, 0.0])
     assert np.allclose(M @ K, np.rint(M @ K))          # K folds onto Gamma
-    sc = m.supercell([[2, 1], [-1, 1]])
+    sc = m.supercell([[2, -1], [1, 1]])
     at_K = m.bands([K]).ravel()[0]
     assert np.any(np.isclose(sc.bands([[0.0, 0.0, 0.0]]).ravel(), at_K, atol=1e-10))
 
