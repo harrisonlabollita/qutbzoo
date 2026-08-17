@@ -153,3 +153,123 @@ def build_nambu(model, singlet=None, triplet=None, d_vector=(0.0, 0.0, 1.0)):
         hoppings[R] = block
 
     return model._replace(layout=layout.with_nambu(), hoppings=hoppings)
+
+
+def build_reduced_nambu(model, singlet=None):
+    """Nambu-double into the reduced ``(c_up, c_dn^dag)`` spinor.
+
+    Half the size of :func:`build_nambu` and singlet-only, but *not*
+    redundant: the full four-component spinor describes two physical states
+    with four operators, so its BdG spectrum comes out doubled and an
+    impurity solver handed it would treat four independent fermions where
+    there are two. This is the basis a singlet superconducting calculation is
+    actually solved in.
+
+    Blocks, with ``t_up`` and ``t_dn`` the spin-diagonal parts of ``model``:
+
+        particle : t_up(R)
+        hole     : -t_dn(R)^*            (from -H_dn(-k)^*)
+        anomalous: D(R) upper right, D(-R)^dagger lower left
+
+    ``singlet`` is ``{R: value}`` over the *site-orbital* sector, scalar or
+    matrix, with the ``-R`` partner supplied from singlet parity
+    ``f(-R) = f(R)^T``.
+
+    The model must be spin-diagonal: a spin-flipping term cannot be written
+    in a basis where spin has been absorbed into the Nambu index.
+    """
+    from .layout import BasisLayout
+
+    layout = model.layout
+    if not layout.has_spin:
+        raise ValueError("reduced Nambu needs a spinful model; call to_spinful() first")
+    if layout.has_nambu:
+        raise ValueError("model is already Nambu-doubled")
+
+    n_so = layout.n_site_orbitals
+    for T in model.hoppings.values():
+        if np.max(np.abs(T[:n_so, n_so:])) > _TOL or np.max(np.abs(T[n_so:, :n_so])) > _TOL:
+            raise ValueError(
+                "the reduced spinor absorbs spin into the Nambu index, so it "
+                "cannot hold a spin-flipping term; use nambu() for the full "
+                "four-component basis"
+            )
+
+    deltas = _complete_parity(singlet or {}, n_so, +1.0, "singlet")
+    zero_so = np.zeros((n_so, n_so), dtype=complex)
+
+    hoppings = {}
+    for R in set(model.hoppings) | set(deltas):
+        minus = tuple(-n for n in R)
+        T = model.hoppings.get(R)
+        t_up = T[:n_so, :n_so] if T is not None else zero_so
+        t_dn = T[n_so:, n_so:] if T is not None else zero_so
+        block = np.zeros((2 * n_so, 2 * n_so), dtype=complex)
+        block[:n_so, :n_so] = t_up
+        block[n_so:, n_so:] = -t_dn.conj()
+        block[:n_so, n_so:] = deltas.get(R, zero_so)
+        block[n_so:, :n_so] = deltas.get(minus, zero_so).conj().T
+        hoppings[R] = block
+
+    reduced = BasisLayout(
+        layout.orbitals_per_site,
+        has_spin=False,
+        has_nambu=True,
+        orbital_labels=layout.orbital_labels,
+    )
+    return model._replace(layout=reduced, hoppings=hoppings)
+
+
+def bond_pairing(model, amplitudes, atol=1e-6):
+    """Build a ``singlet=`` map from *bond vectors* rather than displacements.
+
+    After a supercell, a displacement key ``(1,0,0)`` means one **supercell**
+    lattice vector, not one bond -- so writing d-wave as
+    ``singlet={(1,0,0): d, (0,1,0): -d}`` on a plaquette silently pairs cells
+    two apart and leaves the intended bonds empty. Keys here are cartesian
+    bond vectors instead, which is how the pairing is actually specified:
+
+        bond_pairing(m, {(1,0,0): +delta, (0,1,0): -delta})
+
+    Every ordered site pair whose separation matches a key, across every
+    displacement in ``model.hoppings``, receives that amplitude. Reversed
+    bonds are covered by the caller's own ``-R`` partner via singlet parity,
+    so only one direction of each bond needs listing.
+    """
+    layout = model.layout
+    n_so = layout.n_site_orbitals
+    site_of = np.concatenate(
+        [np.full(n, s) for s, n in enumerate(layout.orbitals_per_site)]
+    )
+    # singlet pairing is even in the bond vector, so a listed bond implies its
+    # reverse with the same amplitude. Without this the R=0 block comes out
+    # asymmetric and fails the singlet-parity check -- correctly, since an
+    # asymmetric f(0) is not a singlet.
+    wanted = {}
+    for b, v in amplitudes.items():
+        b = np.asarray(b, dtype=float)
+        wanted[tuple(np.round(b, 6))] = v
+        wanted[tuple(np.round(-b, 6))] = v
+
+    out: dict[tuple[int, int, int], np.ndarray] = {}
+    for R in model.hoppings:
+        shift = np.asarray(R, dtype=float) @ model.units
+        block = np.zeros((n_so, n_so), dtype=complex)
+        hit = False
+        for a in range(n_so):
+            for b in range(n_so):
+                sep = model.site_positions[site_of[b]] + shift - model.site_positions[site_of[a]]
+                key = tuple(np.round(sep, 6))
+                for want, value in wanted.items():
+                    if np.allclose(key, want, atol=atol):
+                        block[a, b] += value
+                        hit = True
+        if hit:
+            out[R] = block
+    if not out:
+        raise ValueError(
+            f"no bond of any listed vector {list(wanted)} was found among the "
+            "model's displacements; check the bond lengths against "
+            "model.site_positions"
+        )
+    return out
