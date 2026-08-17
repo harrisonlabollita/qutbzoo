@@ -1,4 +1,4 @@
-"""Deliberately symmetry-broken models for tests.
+"""Shared test helpers: deliberately symmetry-broken models, and folding.
 
 The zoo's lattices are all inversion symmetric, which makes H(k) and H(-k)
 isospectral -- so eigenvalue comparisons alone cannot see a flipped phase, a
@@ -6,9 +6,29 @@ transposed block, or a hole sector built with a transpose where a conjugate
 belongs. These models break that degeneracy on purpose.
 """
 
+import itertools
+
 import numpy as np
 
 from qutbzoo import chain, honeycomb
+
+
+def folding_partners(M, K):
+    """Primitive momenta ``k`` with ``M @ k == K`` modulo a reciprocal vector.
+
+    Found by brute force rather than by reusing ``coset_representatives``, so
+    tests built on this do not check the library against itself.
+    """
+    Minv = np.linalg.inv(M)
+    out, seen = [], set()
+    for g in itertools.product(range(-3, 4), repeat=3):
+        k = Minv @ (np.asarray(K, float) + np.asarray(g, float))
+        key = tuple(np.round(k % 1.0, 6) % 1.0)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(k)
+    return out
 
 
 def complex_chain():

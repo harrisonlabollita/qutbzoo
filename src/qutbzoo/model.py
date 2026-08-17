@@ -184,6 +184,79 @@ class LatticeModel:
 
         return add_zeeman(self, field)
 
+    # -- emitters -------------------------------------------------------
+
+    def block_structure(self, merge=(), tol=1e-10):
+        """Infer the solver block structure. See :mod:`qutbzoo.blocks`."""
+        from .blocks import build_block_structure
+
+        return build_block_structure(self, merge=merge, tol=tol)
+
+    def gf_struct(self, **kwargs):
+        """TRIQS ``gf_struct`` for this model's inferred blocking."""
+        return self.block_structure(**kwargs).gf_struct
+
+    def gloc(self, mesh, **kwargs):
+        """Local Green's function as a TRIQS ``BlockGf``. See :mod:`qutbzoo.greens`."""
+        from .greens import gloc
+
+        return gloc(self, mesh, **kwargs)
+
+    def density(self, mesh, **kwargs):
+        """Physical electron density per unit cell (particle block in Nambu)."""
+        from .greens import density
+
+        return density(self, mesh, **kwargs)
+
+    def find_mu(self, target_density, mesh, **kwargs):
+        """Chemical potential reproducing ``target_density``; returns ``(mu, n)``."""
+        from .greens import find_mu
+
+        return find_mu(self, target_density, mesh, **kwargs)
+
+    def total_energy(self, mesh, sigma, **kwargs):
+        """Galitskii-Migdal energy; returns ``(E_total, E_kin, E_pot)``."""
+        from .energy import total_energy
+
+        return total_energy(self, mesh, sigma, **kwargs)
+
+    def to_tb_lattice(self):
+        """A TRIQS ``TBLattice``. See :mod:`qutbzoo.emit`."""
+        from .emit import to_tb_lattice
+
+        return to_tb_lattice(self)
+
+    def to_ek(self, nk, **kwargs):
+        """``H(k)`` on a ``MeshBrZone`` as a ``Gf``. See :mod:`qutbzoo.emit`."""
+        from .emit import to_ek
+
+        return to_ek(self, nk, **kwargs)
+
+    def bond_pairing(self, amplitudes, **kwargs):
+        """Turn cartesian bond vectors into a ``singlet=`` displacement map.
+
+        See :func:`qutbzoo.pairing.bond_pairing` -- this exists because a
+        displacement key means a *supercell* vector after ``supercell()``.
+        """
+        from .pairing import bond_pairing
+
+        return bond_pairing(self, amplitudes, **kwargs)
+
+    def reduced_nambu(self, singlet=None) -> "LatticeModel":
+        """Nambu-double into the solver-ready ``(c_up, c_dn^dag)`` spinor.
+
+        See :func:`qutbzoo.pairing.build_reduced_nambu`.
+        """
+        from .pairing import build_reduced_nambu
+
+        return build_reduced_nambu(self, singlet=singlet)
+
+    def spiral(self, q) -> "LatticeModel":
+        """Rotate into the frame of a spin spiral. See :mod:`qutbzoo.spiral`."""
+        from .spiral import build_spiral
+
+        return build_spiral(self, q)
+
     def nambu(self, singlet=None, triplet=None, d_vector=(0.0, 0.0, 1.0)) -> "LatticeModel":
         """Nambu-double the model. See :func:`qutbzoo.pairing.build_nambu`."""
         from .pairing import build_nambu

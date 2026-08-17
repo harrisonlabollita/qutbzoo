@@ -17,44 +17,11 @@ import itertools
 import numpy as np
 import pytest
 
+from _models import complex_chain, folding_partners, haldane_like
 from qutbzoo import chain, honeycomb, square, triangular
 from qutbzoo.supercell import coset_representatives, normalize_supercell_matrix
 
 RNG = np.random.default_rng(8161)
-
-
-def complex_chain():
-    """Chain with a complex third-neighbour hopping.
-
-    Inversion is broken, so H(k) and H(-k) are no longer isospectral and
-    the folding test stops being blind to phase-direction errors.
-    """
-    return chain(t=1.0).add_hopping((2, 0, 0), [[0.3 + 0.4j]])
-
-
-def haldane_like():
-    """Honeycomb with complex, sublattice-staggered second-neighbour
-    hopping: breaks time reversal *and* is multi-site, so a transposed
-    block is no longer spectrally invisible."""
-    m = honeycomb(t=1.0)
-    t2 = np.array([[0.2j, 0.0], [0.0, -0.2j]])
-    for R in [(1, 0, 0), (0, 1, 0), (-1, 1, 0)]:
-        m = m.add_hopping(R, t2)
-    return m
-
-
-def folding_partners(M, K):
-    """Primitive momenta k with ``M @ k == K`` modulo a reciprocal vector."""
-    Minv = np.linalg.inv(M)
-    out, seen = [], set()
-    for g in itertools.product(range(-3, 4), repeat=3):
-        k = Minv @ (np.asarray(K, float) + np.asarray(g, float))
-        key = tuple(np.round(k % 1.0, 6) % 1.0)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(k)
-    return out
 
 
 @pytest.mark.parametrize(

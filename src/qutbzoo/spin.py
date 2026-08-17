@@ -44,7 +44,12 @@ def build_spinful(model):
 
 
 def add_zeeman(model, field):
-    """Add a uniform ``b . sigma`` term to the on-site block.
+    """Add a ``b . sigma`` term to the on-site block.
+
+    ``field`` is either a constant three-vector or a callable taking a
+    cartesian site position and returning one -- the latter is how
+    site-dependent magnetic order (Neel, 120 degree, any texture) is written
+    on a supercell.
 
     ``field`` is the coefficient of ``sigma``, not of ``S = sigma / 2``, so a
     positive ``bz`` raises the spin-up band by ``bz`` and lowers spin-down by
@@ -58,5 +63,15 @@ def add_zeeman(model, field):
             "add Zeeman before Nambu doubling: in the Nambu basis the hole "
             "block would need the conjugated field, which nambu() applies"
         )
-    term = np.kron(spin_matrix(field), np.eye(layout.n_site_orbitals, dtype=complex))
+
+    at = field if callable(field) else (lambda r: field)
+    term = np.zeros((layout.dim, layout.dim), dtype=complex)
+    for site in range(layout.n_sites):
+        s = spin_matrix(at(model.site_positions[site]))
+        for orbital in range(layout.orbitals_per_site[site]):
+            up = layout.index(site, orbital, spin=0)
+            dn = layout.index(site, orbital, spin=1)
+            for a, ia in ((0, up), (1, dn)):
+                for b, ib in ((0, up), (1, dn)):
+                    term[ia, ib] += s[a, b]
     return model.add_onsite(term)
