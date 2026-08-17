@@ -125,7 +125,10 @@ def build_supercell(model, spec):
 
     n_site = layout.n_sites
     orbitals = tuple(layout.orbitals_per_site) * n_cells   # cell-major ordering
-    new_layout = BasisLayout(orbitals)
+    # cell-major means each cell repeats the primitive site-orbital sequence,
+    # so labels replicate by simple repetition
+    labels = layout.orbital_labels * n_cells if layout.orbital_labels else None
+    new_layout = BasisLayout(orbitals, orbital_labels=labels)
 
     # supercell site (i, c) -> new site index, cell-major
     def new_site(cell_idx: int, site: int) -> int:

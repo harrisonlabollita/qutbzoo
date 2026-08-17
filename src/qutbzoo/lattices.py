@@ -71,16 +71,27 @@ def square(t: float = 1.0, tp: float = 0.0) -> LatticeModel:
     )
 
 
-def triangular(t: float = 1.0) -> LatticeModel:
-    """Triangular lattice, six nearest neighbours.
+def triangular(t: float = 1.0, tp: float | None = None) -> LatticeModel:
+    """Triangular lattice, six nearest neighbours, optionally anisotropic.
 
-    ``eps(k) = -2t[cos(2 pi k1) + cos(2 pi k2) + cos(2 pi (k1 - k2))]``.
+    ``tp`` is the hopping along the third bond direction ``a1 - a2``; it
+    defaults to ``t``, the isotropic case. The ratio ``tp / t`` interpolates
+    between the square lattice (``tp = 0``, the two remaining bond directions
+    forming a square net) and the isotropic triangular lattice
+    (``tp = t``) -- the axis along which frustration is usually tuned.
+
+    ``eps(k) = -2t[cos(2 pi k1) + cos(2 pi k2)] - 2 tp cos(2 pi (k1 - k2))``.
     """
+    if tp is None:
+        tp = t
     units = np.array([[1.0, 0.0, 0.0], [0.5, SQRT3 / 2, 0.0], [0.0, 0.0, 1.0]])
+    hop = _pairs([(1, 0, 0), (0, 1, 0)], -t)
+    for R, m in _pairs([(1, -1, 0)], -tp).items():
+        hop[R] = hop.get(R, np.zeros((1, 1), dtype=complex)) + m
     return LatticeModel(
         units=units,
         site_positions=[[0.0, 0.0, 0.0]],
-        hoppings=_pairs([(1, 0, 0), (0, 1, 0), (1, -1, 0)], -t),
+        hoppings=hop,
         layout=_spinless(1),
         dimension=2,
         name="triangular",
@@ -108,7 +119,10 @@ def honeycomb(t: float = 1.0) -> LatticeModel:
         units=units,
         site_positions=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
         hoppings=hop,
-        layout=_spinless(2),
+        layout=BasisLayout(
+            (1, 1),
+            orbital_labels=[{"sublattice": "A"}, {"sublattice": "B"}],
+        ),
         dimension=2,
         name="honeycomb",
     )

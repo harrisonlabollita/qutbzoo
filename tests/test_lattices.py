@@ -143,3 +143,20 @@ def test_add_hopping_supplies_the_conjugate_partner():
         4 * np.pi * k[:, 0]
     )
     assert np.allclose(m.bands(k).ravel(), expected)
+
+
+@pytest.mark.parametrize("tp", [0.0, 0.4, 1.0])
+def test_anisotropic_triangular_dispersion(tp):
+    """tp interpolates between the square net (tp=0) and the isotropic
+    triangular lattice (tp=t); the third bond direction must carry tp alone."""
+    t = 1.0
+    m = triangular(t=t, tp=tp)
+    k1, k2 = KPTS[:, 0], KPTS[:, 1]
+    expected = -2 * t * (np.cos(2 * np.pi * k1) + np.cos(2 * np.pi * k2)) \
+        - 2 * tp * np.cos(2 * np.pi * (k1 - k2))
+    assert np.allclose(m.bands(KPTS[:, :2]).ravel(), expected)
+
+
+def test_triangular_defaults_to_isotropic():
+    ks = KPTS[:, :2]
+    assert np.allclose(triangular(t=1.3).bands(ks), triangular(t=1.3, tp=1.3).bands(ks))

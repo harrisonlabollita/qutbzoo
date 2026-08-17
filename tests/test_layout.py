@@ -46,11 +46,19 @@ def test_particle_slice_is_whole_basis_without_nambu():
     assert layout.particle_slice == slice(0, layout.dim)
 
 
-def test_nambu_requires_spin():
-    """The reduced 2-spinor cannot represent equal-spin pairing, so we
-    refuse to build a basis that silently forbids triplet order."""
-    with pytest.raises(ValueError, match="requires an explicit spin index"):
-        BasisLayout((1,), has_spin=False, has_nambu=True)
+def test_nambu_without_spin_is_the_reduced_spinor():
+    """Nambu with no spin axis is the (c_up, c_dn^dag) form: half the size,
+    singlet-only, and -- unlike the full spinor -- not redundant, which is
+    what an impurity solver needs."""
+    full = BasisLayout((2,), has_spin=True, has_nambu=True)
+    reduced = BasisLayout((2,), has_spin=False, has_nambu=True)
+    assert full.dim == 8 and reduced.dim == 4
+    assert not full.nambu_is_reduced and reduced.nambu_is_reduced
+    assert reduced.particle_slice == slice(0, 2)
+    assert reduced.hole_slice == slice(2, 4)
+    assert reduced.select(nambu="hole") == [2, 3]
+    with pytest.raises(IndexError):
+        reduced.index(0, spin=1)          # no independent spin axis
 
 
 def test_spin_kind_matches_basis_content():
