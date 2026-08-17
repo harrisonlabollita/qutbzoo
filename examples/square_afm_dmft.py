@@ -61,7 +61,7 @@ def run_afm(U, nk, n_iw, n_loops, solver_params, seed=0.4, out="square_afm.h5"):
         S.G0_iw << inverse(inverse(G) + Sigma)
         S.solve(h_int=h_int, **solver_params)
         Sigma << S.Sigma_iw
-        moment = 2.0 * abs(G["ud"].density()[0, 1])
+        moment = float(np.linalg.norm(m.magnetization(G, block_structure=bs)))
         mpi.report(f"  iter {it + 1}: mu = {mu:+.4f}  n = {n:.4f}  "
                    f"staggered m = {moment:.4f}")
         save(out, f"iter_{it}", G_loc=G, Sigma=Sigma, G0=S.G0_iw, G_imp=S.G_iw,
