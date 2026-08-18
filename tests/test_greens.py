@@ -15,6 +15,7 @@ pytest.importorskip("triqs", reason="TRIQS not available")
 from triqs.gfs import BlockGf                        # noqa: E402
 from triqs.mesh import MeshImFreq                    # noqa: E402
 
+from _models import haldane_like                     # noqa: E402
 from qutbzoo import chain, honeycomb, square         # noqa: E402
 from qutbzoo.greens import (                         # noqa: E402
     density,
@@ -156,3 +157,88 @@ def test_kmesh_shape_and_coverage():
     assert np.allclose(np.sort(np.unique(ks[:, 0])), [0.0, 0.25, 0.5, 0.75])
     with pytest.raises(ValueError, match="entries for a"):
         kmesh(2, [4, 4, 4])
+
+
+def rho_from_eigenvectors(model, R, mu, nk):
+    """``rho(R)[a,b] = <c^dag_b(0) c_a(R)>`` by direct eigen-decomposition.
+
+    No Green's function, no Matsubara sum, no tail fit -- the point is that
+    the reference shares nothing with the implementation but the Hamiltonian.
+    """
+    ks = kmesh(model.dimension, nk)
+    out = np.zeros((model.layout.dim,) * 2, dtype=complex)
+    for k, h in zip(ks, model.hk_many(ks)):
+        e, U = np.linalg.eigh(h)
+        rho_k = (U * fermi(e - mu)) @ U.conj().T      # [a,b] = sum_n U_an f U*_bn
+        out += np.exp(2j * np.pi * np.dot(k, R)) * rho_k
+    return out / len(ks)
+
+
+def test_density_matrix_at_zero_displacement_is_the_local_one():
+    m = haldane_like()
+    got = m.density_matrices(mesh(2048), displacements=[(0, 0, 0)], mu=0.3, nk=6)
+    assert np.allclose(got[(0, 0, 0)],
+                       rho_from_eigenvectors(m, (0, 0, 0), 0.3, 6), atol=1e-7)
+
+
+def test_density_matrix_at_finite_displacement():
+    """The whole object, including the part that makes it non-Hermitian."""
+    m, mu, nk = haldane_like(), 0.3, 6
+    R = (1, 0, 0)
+    got = m.density_matrices(mesh(2048), displacements=[(0, 0, 0), R], mu=mu, nk=nk)
+    assert np.allclose(got[R], rho_from_eigenvectors(m, R, mu, nk), atol=1e-7)
+
+
+def test_finite_displacement_density_matrix_is_genuinely_non_hermitian():
+    """The regression this exists for.
+
+    A single complex-weighted k-sum handed to ``density()`` gets its tail fit
+    hermitised, which silently symmetrises rho(R) -- destroying exactly the
+    anti-Hermitian part that a Fock term at finite R turns into a loop
+    current. So the test has to check that part specifically: comparing only
+    ``rho + rho^dag`` would pass either way.
+    """
+    m, mu, nk = haldane_like(), 0.3, 6
+    R = (1, 0, 0)
+    got = m.density_matrices(mesh(2048), displacements=[R], mu=mu, nk=nk)[R]
+    ref = rho_from_eigenvectors(m, R, mu, nk)
+
+    anti = 0.5 * (ref - ref.conj().T)
+    assert np.max(np.abs(anti)) > 0.05, "the reference itself must be non-Hermitian"
+    assert np.allclose(0.5 * (got - got.conj().T), anti, atol=1e-7)
+
+
+def test_negative_displacement_is_the_conjugate_transpose():
+    m, mu, nk = haldane_like(), 0.3, 6
+    got = m.density_matrices(mesh(2048), displacements=[(1, 0, 0), (-1, 0, 0)],
+                             mu=mu, nk=nk)
+    assert np.allclose(got[(-1, 0, 0)], got[(1, 0, 0)].conj().T, atol=1e-9)
+
+
+def test_density_matrices_sum_back_to_the_k_resolved_trace():
+    """Tr rho(0) is the electron density -- ties this path to the separately
+    tested density(), so a normalisation slip cannot hide in only one of them."""
+    m, mu, nk = honeycomb(t=1.0).to_spinful(), 0.4, 6
+    msh = mesh(2048)
+    rho0 = m.density_matrices(msh, displacements=[(0, 0, 0)], mu=mu, nk=nk)[(0, 0, 0)]
+    assert abs(np.trace(rho0).real - density(m, msh, mu=mu, nk=nk)) < 1e-7
+
+
+def test_find_mu_raises_instead_of_returning_none():
+    """TRIQS's dichotomy signals failure with (None, None).
+
+    Passing that back would put a None into the next gloc call, where it
+    surfaces as a TypeError inside a matrix expression -- nowhere near the
+    cause, and easy to mistake for a bug in gloc.
+    """
+    m = square(t=1.0).to_spinful()
+    with pytest.raises(RuntimeError, match="no chemical potential"):
+        find_mu(m, 1.0, mesh(32), nk=4, max_loops=2, delta_mu=1e-9)
+
+
+def test_find_mu_error_names_the_mesh_cutoff():
+    """The message has to point at the usual cause: too short a mesh for the
+    model's energy scale."""
+    m = square(t=1.0).to_spinful().add_onsite(np.diag([300.0, 300.0]))
+    with pytest.raises(RuntimeError, match="largest frequency here is"):
+        find_mu(m, 1.0, mesh(16), nk=4, max_loops=3)

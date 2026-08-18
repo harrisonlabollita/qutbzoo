@@ -162,6 +162,22 @@ class LatticeModel:
     def add_onsite(self, matrix) -> "LatticeModel":
         return self.add_hopping((0, 0, 0), matrix)
 
+    def add_hoppings(self, hoppings) -> "LatticeModel":
+        """Add a whole ``{R: matrix}`` dict, taking it exactly as given.
+
+        The difference from calling :meth:`add_hopping` per entry is that
+        nothing is conjugated in: a dict that already lists both ``+R`` and
+        ``-R`` -- which is what :meth:`qutbzoo.interaction.DensityDensity.hartree_fock`
+        returns -- would otherwise be counted twice. Hermiticity is checked on
+        construction, so an inconsistent dict is rejected rather than absorbed.
+        """
+        new = {k: v.copy() for k, v in self.hoppings.items()}
+        for R, m in hoppings.items():
+            R = tuple(int(n) for n in R)
+            m = np.asarray(m, dtype=complex)
+            new[R] = new.get(R, np.zeros_like(m)) + m
+        return self._replace(hoppings=new)
+
     # -- transforms -----------------------------------------------------
 
     def supercell(self, *spec) -> "LatticeModel":
@@ -238,6 +254,12 @@ class LatticeModel:
         from .measure import density_matrix
 
         return density_matrix(self, G, **kwargs)
+
+    def density_matrices(self, mesh, displacements, **kwargs):
+        """``{R: rho(R)}`` at finite displacement. See :mod:`qutbzoo.greens`."""
+        from .greens import density_matrices
+
+        return density_matrices(self, mesh, displacements, **kwargs)
 
     def occupation(self, G, **kwargs):
         """Electron occupation of the selected states, per unit cell."""
