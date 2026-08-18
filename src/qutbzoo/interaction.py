@@ -23,11 +23,15 @@ populated.
 Mean-field decoupling gives (see the derivation in ``hartree_fock``)
 
     Hartree:  t(0)[a, a] += sum_{R, b} V(R)_ab rho(0)_bb
-    Fock:     t(R)[a, b] += -V(R)_ab conj(rho(R)_ab)
+    Fock:     t(R)[a, b] += -V(-R)_ab rho(R)_ab
 
-Not covered yet: spin-exchange interactions (a ``J S_f . S_c`` Hund coupling,
-the ``H_J`` of the THF model) are not density-density and need their own
-term type.
+with ``rho(R)[a, b] = <c^dag_b(0) c_a(R)>`` -- TRIQS's index order, which is
+why the Fock term pairs ``rho(R)`` with ``V(-R) = V(R)^T`` rather than with
+``V(R)``.
+
+Spin- and flavour-exchange couplings (a ``J S_f . S_c`` Hund term, the
+``H_J`` of the THF model) are not density-density and live in
+:class:`Exchange`, further down.
 """
 
 from __future__ import annotations
@@ -149,17 +153,28 @@ class DensityDensity:
         ----------
         rho
             ``{R: matrix}`` with ``rho(R)[a, b] = <c^dag_a(0) c_b(R)>``.
-            Missing displacements are taken as zero.
+            Only one of each ``+/-R`` pair need be supplied: the partner is
+            ``rho(R)^dagger``, which is exact rather than an approximation.
         fock
             Include the exchange term. Hartree alone is the usual choice for
             the long-range part of an extended Hubbard model.
 
-        Returns a ``{R: matrix}`` dict that can be added straight onto a
-        model's hoppings.
+        Returns a ``{R: matrix}`` dict listing both ``+R`` and ``-R``, ready
+        for :meth:`~qutbzoo.model.LatticeModel.add_hoppings` -- not
+        ``add_hopping``, which would conjugate each entry back in and double
+        the result.
+
+        A displacement carrying a coupling but no density matrix raises. It
+        would otherwise degrade silently to Hartree-only, and the exchange
+        term at finite ``R`` is frequently the whole physics: in MoTe2/WSe2 it
+        *is* the spin loop current that opens the topological gap.
         """
         self.check()
         d = self.layout.dim
         rho = {tuple(int(n) for n in R): np.asarray(M) for R, M in rho.items()}
+        for R in list(rho):
+            minus = tuple(-n for n in R)
+            rho.setdefault(minus, rho[R].conj().T)
         occupations = np.real(np.diag(rho.get((0, 0, 0), np.zeros((d, d)))))
 
         out: dict[tuple[int, int, int], np.ndarray] = {}
@@ -168,10 +183,21 @@ class DensityDensity:
             # V or V.T is immaterial here: check() guarantees V(-R) = V(R)^T,
             # so the sum over all R is symmetric. Do not "fix" this to V.T.
             hartree += np.diag(V @ occupations)
-            if fock:
-                rho_R = rho.get(R)
-                if rho_R is not None:
-                    out[R] = out.get(R, np.zeros((d, d), dtype=complex)) - V * rho_R.conj()
+            if not fock or np.max(np.abs(V)) <= _TOL:
+                continue
+            if R not in rho:
+                raise KeyError(
+                    f"no density matrix at {R}, where the interaction has a "
+                    "coupling; the Fock term there cannot be built. Pass that "
+                    "displacement (or its negative) to density_matrices()"
+                )
+            # V(-R), not V(R). rho follows TRIQS's index order,
+            # rho(R)[a,b] = <c^dag_b(0) c_a(R)>, so the coupling that belongs
+            # with element [a,b] is V(R)[b,a] = V(-R)[a,b]. On a symmetric
+            # V(R) the two agree, which is why an f-f term looks fine either
+            # way and an f-c one does not.
+            minus = tuple(-n for n in R)
+            out[R] = out.get(R, np.zeros((d, d), dtype=complex)) - self.terms[minus] * rho[R]
         out[(0, 0, 0)] = out.get((0, 0, 0), np.zeros((d, d), dtype=complex)) + hartree
         return out
 
@@ -281,3 +307,167 @@ def reduced_nambu_hubbard(U, layout, block_structure, tol=1e-12, **where):
             "a real-valued solver cannot take; check the transform"
         )
     return op.real
+
+
+class Exchange:
+    """Products of two one-body operators -- exchange couplings.
+
+    Density-density is the special case where both operators are diagonal.
+    The general form kept here is::
+
+        H_X = 1/2 sum_R sum_n g_n (tr A_n c^dag c)(0) (tr B_n c^dag c)(R)
+
+    written out, ``1/2 sum_R sum_n g_n sum_abcd A_n[a,b] B_n[c,d]
+    c^dag_a(0) c_b(0) c^dag_c(R) c_d(R)``. A term is therefore a
+    ``(R, g, A, B)`` quadruple with ``A`` and ``B`` dense ``(dim, dim)``
+    matrices, and *not* the rank-4 tensor it formally defines: keeping the
+    factorisation makes every mean-field contraction a plain matrix product
+    rather than a ``dim**4`` object (5 MB per displacement already at the
+    24 flavours of a heavy-fermion model).
+
+    ``J S_i . S_j`` is three such terms, one per Pauli component -- which is
+    what :meth:`spin_exchange` builds.
+
+    As for :class:`DensityDensity`, each ``+/-R`` pair is listed twice and
+    the 1/2 cancels against that.
+
+    **The two operators must act on disjoint sets of states at R = 0.** The
+    Wick decoupling below assumes the bilinear at 0 and the one at R
+    anticommute freely; when they share a state there is an extra contact
+    term ``delta_bc c^dag_a c_d`` from reordering, which is a one-body
+    operator, not an interaction. Disjointness is what the physical cases --
+    f against c, one site against another -- satisfy anyway.
+    """
+
+    def __init__(self, layout, terms=None):
+        if layout.has_nambu:
+            raise NotImplementedError(
+                "specify interactions before Nambu doubling: in the Nambu "
+                "basis c^dag c in the hole block is 1 - n, so a term written "
+                "there means something different"
+            )
+        self.layout = layout
+        self.terms = list(terms or [])
+
+    # -- construction ---------------------------------------------------
+
+    def between_operators(self, g, A, B, R=(0, 0, 0)) -> "Exchange":
+        """Add ``g (A-bilinear at 0) (B-bilinear at R)``, and its partner.
+
+        The partner at ``-R`` is ``(conj(g), B^dag, A^dag)``, which is what
+        makes ``H_X`` Hermitian; at ``R = 0`` it is the ``(A, B) -> (B, A)``
+        symmetrisation, the analogue of keeping ``V(0)`` symmetric.
+        """
+        d = self.layout.dim
+        A = np.asarray(A, dtype=complex).reshape(d, d)
+        B = np.asarray(B, dtype=complex).reshape(d, d)
+        R = tuple(int(n) for n in R)
+        minus = tuple(-n for n in R)
+        return Exchange(self.layout, self.terms + [
+            (R, complex(g), A, B),
+            (minus, np.conj(complex(g)), B.conj().T, A.conj().T),
+        ])
+
+    def spin_exchange(self, J, where_a, where_b, R=(0, 0, 0)) -> "Exchange":
+        """``J S_a . S_b`` between two label-selected groups of orbitals.
+
+        ``where_a`` and ``where_b`` are selection dicts, e.g.
+        ``spin_exchange(J, {"layer": "f"}, {"layer": "c"})``. Positive ``J``
+        is antiferromagnetic, the Kondo/Hund sign convention.
+
+        ``S = sigma / 2``, while :func:`qutbzoo.measure.operator` returns
+        ``sigma``, hence the 1/4.
+        """
+        from .measure import operator
+
+        out = self
+        for name in ("sx", "sy", "sz"):
+            A = operator(self.layout, name, **where_a)
+            B = operator(self.layout, name, **where_b)
+            out = out.between_operators(0.25 * J, A, B, R=R)
+        return out
+
+    # -- validation -----------------------------------------------------
+
+    @staticmethod
+    def _support(M):
+        rows, cols = np.nonzero(np.abs(M) > _TOL)
+        return set(rows.tolist()) | set(cols.tolist())
+
+    def check(self) -> "Exchange":
+        """Verify the R = 0 disjointness the decoupling relies on."""
+        for R, g, A, B in self.terms:
+            if R != (0, 0, 0) or abs(g) <= _TOL:
+                continue
+            shared = self._support(A) & self._support(B)
+            if shared:
+                raise ValueError(
+                    f"the two operators of an R=0 exchange term share states "
+                    f"{sorted(shared)}. Reordering them then leaves a one-body "
+                    "contact term, so this is not a pure interaction; couple "
+                    "disjoint groups (f against c, site against site) instead"
+                )
+        return self
+
+    # -- mean-field emitter ---------------------------------------------
+
+    def hartree_fock(self, rho, fock=True):
+        """One-body hoppings from a Hartree(-Fock) decoupling of ``H_X``.
+
+        With ``rho(R)[p,q] = <c^dag_q(0) c_p(R)>`` (TRIQS's index order, as
+        :func:`qutbzoo.greens.density_matrices` returns), Wick's theorem on
+        one term ``g A(0) B(R)`` gives a direct and an exchange contraction,
+
+            <c^dag_a(0) c_b(0) c^dag_c(R) c_d(R)>
+                = rho(0)[b,a] rho(0)[d,c] - rho(R)[d,a] conj(rho(R)[c,b])
+
+        and replacing one factor of each product by its expectation value
+        leaves four one-body terms::
+
+            t(0)  += 1/2 g tr(A rho(0)) B          direct, B side
+            t(0)  += 1/2 g tr(B rho(0)) A          direct, A side
+            t(R)  += -1/2 g B rho(R) A             exchange
+            t(-R) += -1/2 g A conj(rho(R))^T B     exchange, conjugate
+
+        Setting ``A = |a><a|``, ``B = |c><c|`` and ``g = V`` collapses this to
+        :meth:`DensityDensity.hartree_fock` exactly, which is how it is
+        tested -- that module is checked against a published closed form.
+
+        Returns ``{R: matrix}`` listing both ``+R`` and ``-R``, for
+        :meth:`~qutbzoo.model.LatticeModel.add_hoppings`.
+        """
+        self.check()
+        d = self.layout.dim
+        rho = {tuple(int(n) for n in R): np.asarray(M) for R, M in rho.items()}
+        for R in list(rho):
+            rho.setdefault(tuple(-n for n in R), rho[R].conj().T)
+        zero = (0, 0, 0)
+        rho0 = rho.get(zero)
+        if rho0 is None:
+            raise KeyError("the local density matrix rho((0,0,0)) is required")
+
+        out: dict[tuple[int, int, int], np.ndarray] = {}
+
+        def add(R, matrix):
+            out[R] = out.get(R, np.zeros((d, d), dtype=complex)) + matrix
+
+        for R, g, A, B in self.terms:
+            if abs(g) <= _TOL:
+                continue
+            add(zero, 0.5 * g * np.trace(A @ rho0) * B)
+            add(zero, 0.5 * g * np.trace(B @ rho0) * A)
+            if not fock:
+                continue
+            if R not in rho:
+                raise KeyError(
+                    f"no density matrix at {R}, where an exchange term acts; "
+                    "pass that displacement (or its negative) to "
+                    "density_matrices()"
+                )
+            add(R, -0.5 * g * (B @ rho[R] @ A))
+            add(tuple(-n for n in R), -0.5 * g * (A @ rho[R].conj().T @ B))
+        return out
+
+    def __repr__(self):
+        return (f"<Exchange dim={self.layout.dim} terms={len(self.terms)} "
+                f"displacements={sorted({R for R, *_ in self.terms})}>")
