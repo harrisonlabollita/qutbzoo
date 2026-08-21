@@ -241,6 +241,18 @@ class LatticeModel:
 
         return total_energy(self, mesh, sigma, **kwargs)
 
+    def unfold(self, spec, kpts):
+        """Unfolded spectral weight at primitive momenta. See :mod:`qutbzoo.unfold`."""
+        from .unfold import unfold
+
+        return unfold(self, spec, kpts)
+
+    def unfolded_spectral_function(self, spec, kpts, omega, **kwargs):
+        """Broadened ``A(k, omega)`` from :func:`qutbzoo.unfold.unfold`."""
+        from .unfold import unfolded_spectral_function
+
+        return unfolded_spectral_function(self, spec, kpts, omega, **kwargs)
+
     def to_tb_lattice(self):
         """A TRIQS ``TBLattice``. See :mod:`qutbzoo.emit`."""
         from .emit import to_tb_lattice

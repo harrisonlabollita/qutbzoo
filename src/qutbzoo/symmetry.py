@@ -8,7 +8,8 @@ calculation ends up proving what it assumed:
 * :func:`symmetrize` enforces properties an exact self-energy *has* --
   analyticity (``Sigma(iw) = Sigma(-iw)^dagger``) and, in a Nambu basis, the
   particle-hole relation. Applying it can only remove error, never physics,
-  so it is safe to use unconditionally.
+  provided the relation asserted is the one the solution actually obeys --
+  which for magnetic order means passing ``spin_flip_sites``, see below.
 
 * :func:`project_channel` *imposes* a pairing symmetry, projecting the
   anomalous self-energy onto one channel and discarding the rest. That
@@ -26,6 +27,24 @@ the second equality holding because an exact self-energy satisfies
 ``Sigma(-iw) = conj(Sigma(iw))``. TRIQS's ``Gf.conjugate()`` is plain data
 conjugation with no frequency flip, which is what makes the second form the
 one to write.
+
+**That form assumes the solution is spin-symmetric, and silently destroys
+magnetic order.** The hole block of the reduced spinor is built from the
+*down* spin, so what the relation above really says is
+``Sigma_up = Sigma_dn`` site by site -- exactly what a local moment violates.
+Applied to a Neel self-energy it does not merely fail to help: ``sym``
+averages the two spin channels and the moment comes out identically zero
+(a self-energy with a staggered ``-+ +-`` particle diagonal is returned with
+that diagonal all zeros). For a magnetic solution the exact statement is the
+particle-hole relation *composed with the sublattice translation* ``T`` that
+maps each site onto its spin-flipped image,
+
+    Sigma_hh = -conj(P Sigma_ee P^T),      (P M P^T)_ij = M_{T(i) T(j)}
+
+since a Neel state is invariant under one lattice translation combined with a
+spin flip. Pass that permutation as ``spin_flip_sites``; the default identity
+recovers the spin-symmetric relation. Both leave the anomalous block to
+``hermitian`` alone, so a coexisting singlet gap is untouched either way.
 """
 
 from __future__ import annotations
@@ -47,12 +66,48 @@ def _scatter_back(dense, Sigma, bs):
     return Sigma
 
 
-def symmetrize(Sigma, block_structure, hermitian=True, particle_hole=True):
+def _sublattice_matrix(spin_flip_sites, layout):
+    """The permutation matrix ``P[i, T(i)] = 1`` over the half-Nambu sector.
+
+    ``spin_flip_sites`` is one entry per index of the site-orbital sector,
+    which for the reduced spinor is exactly the particle (or hole) half of the
+    basis. ``None`` gives the identity, i.e. the spin-symmetric relation.
+    """
+    n_half = layout.dim // 2
+    if spin_flip_sites is None:
+        return np.eye(n_half)
+    if not layout.nambu_is_reduced:
+        raise NotImplementedError(
+            "spin_flip_sites is implemented for the reduced (c_up, c_dn^dag) "
+            "spinor only. In the full four-component basis the spin flip acts "
+            "inside the basis rather than through the Nambu index, so the "
+            "composed relation is a different matrix"
+        )
+    perm = np.asarray(spin_flip_sites, dtype=int).ravel()
+    if perm.shape != (n_half,) or sorted(perm.tolist()) != list(range(n_half)):
+        raise ValueError(
+            f"spin_flip_sites must be a permutation of range({n_half}), the "
+            f"site-orbital sector of this layout; got {spin_flip_sites}"
+        )
+    P = np.zeros((n_half, n_half))
+    P[np.arange(n_half), perm] = 1.0
+    return P
+
+
+def symmetrize(Sigma, block_structure, hermitian=True, particle_hole=True,
+               spin_flip_sites=None):
     """Enforce the exact symmetries of a self-energy. Returns a new ``BlockGf``.
 
     ``hermitian`` applies TRIQS's ``make_hermitian`` per block, i.e.
     ``Sigma(iw) = Sigma(-iw)^dagger``. ``particle_hole`` applies the Nambu
     relation above, and is skipped automatically for a non-Nambu layout.
+
+    ``spin_flip_sites`` composes that relation with a sublattice permutation,
+    which is what a magnetically ordered solution obeys -- see the module
+    docstring. Give one entry per site-orbital: on a 2x2 plaquette whose sites
+    are ordered ``(0,0), (a,0), (0,a), (a,a)``, translation by one bond is
+    ``[1, 0, 3, 2]``. Leaving it None asserts ``Sigma_up = Sigma_dn`` and
+    therefore forbids a local moment.
     """
     from triqs.gfs import make_hermitian
 
@@ -65,16 +120,23 @@ def symmetrize(Sigma, block_structure, hermitian=True, particle_hole=True):
 
     layout = bs.layout
     if particle_hole and layout.has_nambu:
-        n_so = layout.dim // 2
+        n_half = layout.dim // 2
+        P = _sublattice_matrix(spin_flip_sites, layout)
+        # The relation is a statement about *sites*, so it is applied in the
+        # site basis and rotated back. With P = I the operation commutes with
+        # the cluster transform (conj of the hole block's transform is the
+        # particle block's), so this reproduces the plain relation exactly;
+        # with a permutation it does not, and applying P to cluster-momentum
+        # indices would silently mean something else.
+        Q = bs.transform
         dense = _dense(out, bs)
-        # In both the model basis and the cluster-rotated one the particle-hole
-        # partner of index i is i + n_so: the transform is block diagonal over
-        # the Nambu sectors and orders the momenta identically in each.
-        ee = dense[:, :n_so, :n_so]
-        hh = dense[:, n_so:, n_so:]
-        sym = 0.5 * (ee - hh.conj())
-        dense[:, :n_so, :n_so] = sym
-        dense[:, n_so:, n_so:] = -sym.conj()
+        site = dense if Q is None else np.einsum("ij,wjk,lk->wil", Q, dense, Q.conj())
+        ee = site[:, :n_half, :n_half]
+        hh = site[:, n_half:, n_half:]
+        sym = 0.5 * (ee - P.T @ hh.conj() @ P)
+        site[:, :n_half, :n_half] = sym
+        site[:, n_half:, n_half:] = -(P @ sym @ P.T).conj()
+        dense = site if Q is None else np.einsum("ji,wjk,kl->wil", Q.conj(), site, Q)
         _scatter_back(dense, out, bs)
 
     return out
