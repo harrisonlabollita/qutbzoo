@@ -20,6 +20,36 @@ chemical-potential search into a root find on a constant. Only the particle
 block carries the physical occupation. Because block indices are sorted and
 every particle index precedes every hole index, the particle states are a
 contiguous prefix of each block and can simply be sliced.
+
+**The k-sum is distributed over MPI ranks.** Every k-sum in the package goes
+through :func:`_shard` and :func:`_reduce_k_sum` -- here, in
+:func:`density_matrices`, and in :func:`qutbzoo.energy.kinetic_energy`. Each
+rank builds ``H(k)`` for its own stride of the mesh, and the partial sums are
+combined with an *all*-reduce, so every rank ends up with the same numbers.
+That is not a convenience: :func:`find_mu` runs its root finder on every rank,
+driven by the density computed there, so ranks that disagree about ``G`` walk
+to different chemical potentials and the calculation silently desynchronises.
+The slice is taken *before* ``H(k)`` is built, which shares out the Bloch sum
+as well as the inversion and divides the memory ``hk`` needs; for a Wannier
+model, a thousand displacements times ten thousand k-points is not a small
+prologue, and the array is not a small array.
+
+Three things follow, none of them obvious.
+
+- The reduction is mpi4py's **uppercase** ``Allreduce`` and not TRIQS's
+  ``mpi.all_reduce``, which forwards to the lowercase ``allreduce``: that one
+  pickles the array, reduces it with Python ``+`` and unpickles the result,
+  once per block per call, inside the bisection loop of ``find_mu``. The
+  serialisation can cost as much as the inversions being shared out, and it
+  inherits a 2 GiB ceiling on the pickle.
+- Summation order now depends on the rank count. All ranks agree *bitwise*
+  (mpi4py reduces to the master and broadcasts), but a distributed run differs
+  from a serial one at roundoff -- compare against tolerances, never against a
+  stored reference.
+- **Nothing in the k-loop may become rank dependent.** The block structure and
+  the k-mesh are derived identically on every rank, so the collectives line
+  up; an exception raised on one rank alone would leave the others waiting in
+  the reduction, which hangs the job instead of failing it.
 """
 
 from __future__ import annotations
@@ -39,6 +69,51 @@ def kmesh(dimension: int, nk) -> np.ndarray:
     axes = [np.arange(n) / n for n in nk] + [np.array([0.0])] * (3 - dimension)
     grid = np.meshgrid(*axes, indexing="ij")
     return np.stack([g.ravel() for g in grid], axis=1)
+
+
+def _rank_size() -> tuple[int, int]:
+    """This rank's index and the number of ranks; ``(0, 1)`` outside MPI.
+
+    ``triqs.utility.mpi`` is imported here rather than at module scope because
+    it is the import that initialises MPI (``import triqs`` does not pull it
+    in), and asking a lattice model for a Green's function should not do that
+    as a side effect of the import.
+    """
+    from triqs.utility import mpi
+
+    return mpi.rank, mpi.size
+
+
+def _shard(ks: np.ndarray, rank: int, size: int) -> np.ndarray:
+    """This rank's share of the k-points.
+
+    Strided rather than contiguous -- ``mpi.slice_array`` is the TRIQS idiom
+    for the latter, but every k-point costs the same here, so the two balance
+    equally well and a stride needs no arithmetic. With more ranks than
+    k-points the tail ranks get an empty slice; that needs no special case
+    because ``hk_many`` returns shape ``(0, dim, dim)`` for it and an empty
+    loop contributes zero to the sum, which is the right answer.
+    """
+    return ks[rank::size]
+
+
+def _reduce_k_sum(buf: np.ndarray, size: int) -> np.ndarray:
+    """Sum ``buf`` over ranks, in place; every rank ends with the same array.
+
+    ``buf`` must be C-contiguous, and identically shaped on every rank. This
+    is mpi4py's uppercase ``Allreduce``, which sends the array as raw memory,
+    rather than TRIQS's ``mpi.all_reduce`` -- see the module docstring for why
+    the pickle-based path is worth avoiding here. Importing mpi4py directly
+    adds no dependency: it is the only MPI backend TRIQS has, so ``size > 1``
+    already implies it is loaded.
+    """
+    if size == 1:
+        return buf
+    from mpi4py import MPI
+    from triqs.utility import mpi
+
+    mpi.world.Allreduce(MPI.IN_PLACE, buf)
+    return buf
 
 
 def mu_signs(layout) -> np.ndarray:
@@ -64,6 +139,10 @@ def gloc(model, mesh, sigma=None, mu: float = 0.0, nk=16, block_structure=None):
     evaluated block by block -- the blocking is exactly the statement that
     ``H(k)`` does not couple the blocks.
 
+    The k-sum is distributed over MPI ranks and reduced so that every rank
+    returns the same ``BlockGf``; in serial nothing changes. See the module
+    docstring for what that guarantees and what it costs.
+
     Parameters
     ----------
     mesh
@@ -73,8 +152,10 @@ def gloc(model, mesh, sigma=None, mu: float = 0.0, nk=16, block_structure=None):
     """
     layout = model.layout
     bs = block_structure or model.block_structure()
+    rank, size = _rank_size()
     ks = kmesh(model.dimension, nk)
-    hk = model.hk_many(ks)
+    n_k = len(ks)
+    hk = model.hk_many(_shard(ks, rank, size))
     iw = np.array([complex(w) for w in mesh.values()])
     signs = mu_signs(layout)
     if bs.transform is not None:
@@ -91,14 +172,15 @@ def gloc(model, mesh, sigma=None, mu: float = 0.0, nk=16, block_structure=None):
         for name, block in zip(bs.names, bs.blocks):
             idx = np.asarray(block)
             nb = len(idx)
-            h_blk = hk[:, idx][:, :, idx]                    # (nk, nb, nb)
+            h_blk = hk[:, idx][:, :, idx]                    # (nk_local, nb, nb)
             z = iw[:, None, None] * np.eye(nb) + np.diag(mu * signs[idx])
             if sigma is not None:
                 z = z - sigma[name].data
             acc = np.zeros((len(iw), nb, nb), dtype=complex)
             for h in h_blk:
                 acc += np.linalg.inv(z - h[None, :, :])
-            G[name].data[:] = acc / len(ks)
+            _reduce_k_sum(acc, size)
+            G[name].data[:] = acc / n_k
         return G
 
     # A cluster-momentum blocking describes the *local* Green's function, not
@@ -112,7 +194,8 @@ def gloc(model, mesh, sigma=None, mu: float = 0.0, nk=16, block_structure=None):
     acc = np.zeros((len(iw), d, d), dtype=complex)
     for h in hk:
         acc += np.linalg.inv(z - h[None, :, :])
-    acc /= len(ks)
+    _reduce_k_sum(acc, size)
+    acc /= n_k
     for name, block in zip(bs.names, bs.blocks):
         idx = np.asarray(block)
         G[name].data[:] = acc[:, idx][:, :, idx]
@@ -177,7 +260,15 @@ def find_mu(
     whenever energies are not of order one (meV units, say). Left as None it
     is therefore derived from the model's own bandwidth rather than fixed at
     a number that silently assumes a scale.
+
+    The search runs redundantly on every rank -- a scalar root find over a
+    distributed density has nothing to share out -- and every rank walks the
+    same path, because :func:`gloc` leaves them all holding the same ``G``.
+    ``verbosity`` is honoured on the master alone, or the trace comes out
+    interleaved once per rank.
     """
+    from triqs.utility import mpi
+
     bs = block_structure or model.block_structure()
 
     if delta_mu is None:
@@ -190,7 +281,7 @@ def find_mu(
     try:
         return root_finder(
             "bisection", n_of, mu_init, target_density, precision, delta_mu,
-            max_loops, "mu", "density", bool(verbosity),
+            max_loops, "mu", "density", bool(verbosity) and mpi.is_master_node(),
         )
     except RuntimeError as err:
         w_max = max(abs(complex(w).imag) for w in mesh.values())
@@ -252,8 +343,11 @@ def density_matrices(model, mesh, displacements, sigma=None, mu: float = 0.0,
 
     layout = model.layout
     bs = block_structure or model.block_structure()
+    rank, size = _rank_size()
     ks = kmesh(model.dimension, nk)
-    hk = model.hk_many(ks)
+    n_k = len(ks)
+    ks_local = _shard(ks, rank, size)
+    hk = model.hk_many(ks_local)
     iw = np.array([complex(w) for w in mesh.values()])
     signs = mu_signs(layout)
     if bs.transform is not None:
@@ -266,13 +360,15 @@ def density_matrices(model, mesh, displacements, sigma=None, mu: float = 0.0,
     if sigma is not None:
         z = z - bs.rotate_gf_data(sigma)
 
-    angle = 2 * np.pi * (ks @ np.asarray(displacements, dtype=float).T)   # (nk, nR)
-    weights = np.stack([2 * np.cos(angle), 2 * np.sin(angle)])            # (2, nk, nR)
+    # the weights follow the local k-points, not the full mesh
+    angle = 2 * np.pi * (ks_local @ np.asarray(displacements, dtype=float).T)
+    weights = np.stack([2 * np.cos(angle), 2 * np.sin(angle)])       # (2, nk_local, nR)
     acc = np.zeros((2, len(displacements), len(iw), d, d), dtype=complex)
     for i, h in enumerate(hk):
         gk = np.linalg.inv(z - h[None, :, :])
         acc += weights[:, i, :, None, None, None] * gk[None, None, :, :, :]
-    acc /= len(ks)
+    _reduce_k_sum(acc, size)
+    acc /= n_k
 
     def density_of(data):
         g = Gf(mesh=mesh, target_shape=[d, d])

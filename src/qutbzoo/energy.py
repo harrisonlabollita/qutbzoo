@@ -27,7 +27,7 @@ from __future__ import annotations
 import numpy as np
 from triqs.gfs import Gf
 
-from .greens import kmesh, mu_signs
+from .greens import _rank_size, _reduce_k_sum, _shard, kmesh, mu_signs
 
 
 def _reject_nambu(layout):
@@ -51,12 +51,20 @@ def kinetic_energy(model, mesh, sigma=None, mu: float = 0.0, nk=16, block_struct
 
     ``H(k)`` is the bare dispersion, so this is the kinetic (one-body) part
     of the energy including any static one-body terms carried in the model.
+
+    The k-sum is distributed exactly as :func:`qutbzoo.greens.gloc`'s is, and
+    the reduction happens on ``Tr[H G]`` before ``density()`` rather than on
+    the number afterwards: the Matsubara sum is linear, so either order gives
+    the same answer, but reducing first leaves the high-frequency tail fitted
+    on the whole k-sum rather than on one rank's share of it.
     """
     layout = model.layout
     _reject_nambu(layout)
     bs = block_structure or model.block_structure()
+    rank, size = _rank_size()
     ks = kmesh(model.dimension, nk)
-    hk = model.hk_many(ks)
+    n_k = len(ks)
+    hk = model.hk_many(_shard(ks, rank, size))
     iw = np.array([complex(w) for w in mesh.values()])
     signs = mu_signs(layout)
 
@@ -72,7 +80,8 @@ def kinetic_energy(model, mesh, sigma=None, mu: float = 0.0, nk=16, block_struct
         for h in h_blk:
             gk = np.linalg.inv(z - h[None, :, :])
             acc += np.einsum("ij,wjk->wik", h, gk)
-        total += np.trace(_block_gf(mesh, acc / len(ks)).density()).real
+        _reduce_k_sum(acc, size)
+        total += np.trace(_block_gf(mesh, acc / n_k).density()).real
     return float(total)
 
 

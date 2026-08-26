@@ -18,6 +18,7 @@ from triqs.mesh import MeshImFreq                    # noqa: E402
 from _models import haldane_like                     # noqa: E402
 from qutbzoo import chain, honeycomb, square         # noqa: E402
 from qutbzoo.greens import (                         # noqa: E402
+    _shard,
     density,
     find_mu,
     gloc,
@@ -222,6 +223,30 @@ def test_density_matrices_sum_back_to_the_k_resolved_trace():
     msh = mesh(2048)
     rho0 = m.density_matrices(msh, displacements=[(0, 0, 0)], mu=mu, nk=nk)[(0, 0, 0)]
     assert abs(np.trace(rho0).real - density(m, msh, mu=mu, nk=nk)) < 1e-7
+
+
+# -- the k-point sharding ---------------------------------------------------
+#
+# The reduction itself needs a real MPI job, but the split does not: it is a
+# pure function of (rank, size), and it is where the mistakes are.
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 40])
+def test_shards_partition_the_k_mesh(size):
+    ks = kmesh(2, 6)
+    parts = [_shard(ks, rank, size) for rank in range(size)]
+    assert sum(len(p) for p in parts) == len(ks)
+    assert len({tuple(k) for p in parts for k in p}) == len(ks)   # disjoint cover
+
+
+def test_an_empty_shard_carries_no_k_points_at_all():
+    """``gloc`` relies on this rather than testing for it: an empty slice must
+    stay empty through ``hk_many``, which pads a k-array to three components
+    and would turn a shapeless one into a spurious Gamma point."""
+    m = square(t=1.0)
+    empty = _shard(kmesh(2, 2), 9, 10)
+    assert empty.shape == (0, 3)
+    assert m.hk_many(empty).shape == (0, m.layout.dim, m.layout.dim)
 
 
 def test_find_mu_raises_instead_of_returning_none():
