@@ -13,16 +13,11 @@ conventions are never re-derived by hand.
 from .layout import BasisLayout
 from .lattices import chain, honeycomb, square, triangular
 from .model import LatticeModel
-from .tmd_continuum import TMDContinuumModel, TMDContinuumParameters
-from .tmd_wannier import (
-    WSE2_KAPPA_MINUS,
-    WSE2_KAPPA_PLUS,
-    WSE2_PARAMETERS,
-    WSe2ModelBundle,
-    generate_wse2_model,
-    ivc_momentum_shift,
-    kappa_for_ez,
-    wse2_continuum,
+from .dimer import (
+    CorrelatedDimerModel,
+    DimerParameters,
+    bare_dispersions,
+    itinerant_dimer,
 )
 
 __all__ = [
@@ -32,14 +27,8 @@ __all__ = [
     "honeycomb",
     "square",
     "triangular",
-    "TMDContinuumModel",
-    "TMDContinuumParameters",
-    "WSE2_PARAMETERS",
-    "WSE2_KAPPA_PLUS",
-    "WSE2_KAPPA_MINUS",
-    "WSe2ModelBundle",
-    "wse2_continuum",
-    "generate_wse2_model",
-    "ivc_momentum_shift",
-    "kappa_for_ez",
+    "DimerParameters",
+    "CorrelatedDimerModel",
+    "bare_dispersions",
+    "itinerant_dimer",
 ]
